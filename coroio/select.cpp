@@ -27,9 +27,13 @@ void TSelect::Poll() {
 #ifndef _WIN32
     constexpr int bits = sizeof(fd_mask)*8;
 
-    if (MaxFd_ >= static_cast<int>(ReadFds_.size())*bits) {
-        ReadFds_.resize((MaxFd_+bits)/bits);
-        WriteFds_.resize((MaxFd_+bits)/bits);
+    // Size for at least one descriptor: with none registered yet (MaxFd_ is
+    // -1, as when the loop only sleeps) the sets would otherwise stay empty
+    // and ReadFds()/WriteFds() would index an empty vector.
+    const int maxFd = std::max(MaxFd_, 0);
+    if (maxFd >= static_cast<int>(ReadFds_.size())*bits) {
+        ReadFds_.resize((maxFd+bits)/bits);
+        WriteFds_.resize((maxFd+bits)/bits);
     }
 #endif
 

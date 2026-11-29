@@ -761,6 +761,33 @@ void test_zero_copy_line_splitter(void**) {
     }
 }
 
+// A line which ends exactly at the end of the ring buffer must not make the
+// next line look empty: TLineReader stops at the first empty line.
+template<typename TSplitter>
+void check_line_at_buffer_end() {
+    constexpr int maxLen = 16;
+    for (int first = 1; first <= maxLen; ++first) {
+        TSplitter splitter(maxLen);
+        std::vector<std::string> lines{std::string(first, 'a'), std::string(2 * maxLen - first, 'b'),
+            std::string(5, 'c'), std::string(7, 'd')};
+        for (auto& line : lines) line.back() = '\n';
+        for (const auto& line : lines) {
+            splitter.Push(line.data(), line.size());
+            auto l = splitter.Pop();
+            assert_true(bool(l));
+            std::string result = std::string(l.Part1);
+            result += l.Part2;
+            assert_string_equal(line.data(), result.data());
+        }
+        assert_false(bool(splitter.Pop()));
+    }
+}
+
+void test_line_splitter_line_at_buffer_end(void**) {
+    check_line_at_buffer_end<TLineSplitter>();
+    check_line_at_buffer_end<TZeroCopyLineSplitter>();
+}
+
 void test_self_id(void**) {
     void* id;
     TFuture<void> h = [](void** id) -> TFuture<void> {
@@ -1291,6 +1318,7 @@ int main() {
         cmocka_unit_test(test_timespec),
         cmocka_unit_test(test_line_splitter),
         cmocka_unit_test(test_zero_copy_line_splitter),
+        cmocka_unit_test(test_line_splitter_line_at_buffer_end),
         cmocka_unit_test(test_self_id),
         cmocka_unit_test(test_resolv_nameservers),
         my_unit_poller(test_listen),

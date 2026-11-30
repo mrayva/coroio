@@ -35,7 +35,13 @@ struct TEvent {
     enum {
         READ = 1,
         WRITE = 2,
-        RHUP = 4
+        RHUP = 4,
+        // Queued by TPollerBase::Close() with READ|WRITE|RHUP: the backend
+        // removes the registration of Fd, then Reset() closes Fd as a socket
+        // or as a file, so its number cannot be reused while still registered.
+        CLOSE_SOCKET = 8,
+        CLOSE_FILE = 16,
+        CLOSE = CLOSE_SOCKET | CLOSE_FILE
     };
     int Type;
     THandle Handle;

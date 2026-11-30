@@ -256,6 +256,31 @@ void test_tcp_nodelay(void**) {
     }
 }
 
+
+// A closed socket's descriptor stays open until the next poll has removed its
+// registration, so its number cannot be reused (for example by another thread)
+// while the old registration is still being removed. The poller's destructor
+// closes what is still queued.
+template<typename TPoller>
+void test_close_after_registration_removal(void**) {
+    using TLoop = TLoop<TPoller>;
+    using TSocket = typename TPoller::TSocket;
+    int fd = -1;
+    {
+        TLoop loop;
+        TSocket socket(TAddress{"127.0.0.1", getport()}, loop.Poller());
+        fd = socket.Fd();
+        socket.Close();
+        assert_true(fcntl(fd, F_GETFD) >= 0);
+        loop.Step();
+        assert_true(fcntl(fd, F_GETFD) < 0);
+
+        TSocket other(TAddress{"127.0.0.1", getport()}, loop.Poller());
+        fd = other.Fd();
+    }
+    assert_true(fcntl(fd, F_GETFD) < 0);
+}
+
 // Listening, connected and accepted sockets are closed on exec, so they do not
 // leak into a program the process starts.
 template<typename TPoller>
@@ -1393,6 +1418,7 @@ int main() {
 #ifndef _WIN32
         my_unit_poller(test_tcp_nodelay),
         my_unit_poller(test_socket_cloexec),
+        my_unit_poller(test_close_after_registration_removal),
 #endif
         my_unit_poller(test_write_after_connect),
         my_unit_poller(test_write_after_accept),

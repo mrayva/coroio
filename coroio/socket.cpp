@@ -154,6 +154,14 @@ TSocketOps::TSocketOps(TPollerBase& poller, int domain, int type)
     , Fd_(Create(domain, type))
 { }
 
+void NDetail::CloseDescriptor(int fd, bool file) {
+    if (file) {
+        TFileOps::close(fd);
+    } else {
+        TSockOps::close(fd);
+    }
+}
+
 TSocketOps::TSocketOps(int fd, TPollerBase& poller)
     : Poller_(&poller)
     , Fd_(Setup(fd))

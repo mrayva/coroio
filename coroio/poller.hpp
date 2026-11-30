@@ -16,11 +16,20 @@
 
 namespace NNet {
 
+namespace NDetail {
+void CloseDescriptor(int fd, bool file); ///< TFileOps::close or TSockOps::close.
+} // namespace NDetail
+
 class TPollerBase {
 public:
     TPollerBase() = default;
     TPollerBase(const TPollerBase& ) = delete;
     TPollerBase& operator=(const TPollerBase& ) = delete;
+
+    /// Closes what Close() queued and no Poll() applied.
+    ~TPollerBase() {
+        CloseQueued();
+    }
 
     unsigned AddTimer(TTime deadline, THandle h) {
         Timers_.emplace(TTimer{deadline, TimerId_, h});
@@ -48,6 +57,19 @@ public:
     void AddRemoteHup(int fd, THandle h) {
         MaxFd_ = std::max(MaxFd_, fd);
         Changes_.emplace_back(TEvent{fd, TEvent::RHUP, h});
+    }
+
+    /**
+     * Closes fd after the next Poll() has removed its registration: closing
+     * first would let the number be reused (for example by another thread
+     * opening a file) while the backend still removes the old registration.
+     * Until then fd stays open with whatever it holds, such as a listener's
+     * address. ~TPollerBase closes what is still queued.
+     * @param type TEvent::CLOSE_SOCKET or TEvent::CLOSE_FILE.
+     */
+    void Close(int fd, int type) {
+        RemoveEvent(fd);
+        Changes_.back().Type |= type;
     }
 
     void RemoveEvent(int fd) {
@@ -165,9 +187,20 @@ protected:
     }
 
     void Reset() {
+        // The backend applied the removals before calling this.
+        CloseQueued();
         ReadyEvents_.clear();
         Changes_.clear();
         MaxFd_ = 0;
+    }
+
+    void CloseQueued() {
+        for (auto& change : Changes_) {
+            if (change.Type & TEvent::CLOSE) {
+                NDetail::CloseDescriptor(change.Fd, change.Type & TEvent::CLOSE_FILE);
+                change.Type &= ~TEvent::CLOSE;
+            }
+        }
     }
 
     void ProcessTimers() {

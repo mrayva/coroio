@@ -124,7 +124,7 @@ int TUring::Wait(timespec ts) {
     int err;
 
     for (auto& ev : Changes_) {
-        assert(ev.Type == (TEvent::READ|TEvent::WRITE|TEvent::RHUP));
+        assert((ev.Type & ~TEvent::CLOSE) == (TEvent::READ|TEvent::WRITE|TEvent::RHUP));
         assert(!ev.Handle);
         Cancel(ev.Fd);
     }

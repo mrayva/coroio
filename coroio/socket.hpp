@@ -256,8 +256,8 @@ public:
     void Close()
     {
         if (Fd_ >= 0) {
-            TSockOps::close(Fd_);
-            Poller_->RemoveEvent(Fd_);
+            // The poller closes it once its registration is removed.
+            Poller_->Close(Fd_, TSockOps::CloseType);
             Fd_ = -1;
         }
     }
@@ -300,6 +300,7 @@ protected:
 
 class TFileOps {
 public:
+    static constexpr int CloseType = TEvent::CLOSE_FILE; ///< Passed to TPollerBase::Close().
     static auto read(int fd, void* buf, size_t count) {
         return ::read(fd, buf, count);
     }
@@ -327,6 +328,7 @@ public:
 
 class TSockOps {
 public:
+    static constexpr int CloseType = TEvent::CLOSE_SOCKET; ///< Passed to TPollerBase::Close().
     static auto read(int fd, void* buf, size_t count) {
         return ::recv(fd, static_cast<char*>(buf), count, 0);
     }

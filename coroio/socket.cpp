@@ -181,6 +181,12 @@ int TSocketOps::Setup(int s) {
 #endif
                 throw std::system_error(errno, std::generic_category(), "setsockopt");
         }
+        // Messages are written in several pieces and the peer usually waits
+        // for all of them before replying. With Nagle's algorithm the last
+        // piece then waits for a delayed ACK. Non-TCP sockets reject the
+        // option, which is harmless.
+        int noDelay = 1;
+        (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char*) &noDelay, sizeof(noDelay));
     }
 
 #ifdef _WIN32

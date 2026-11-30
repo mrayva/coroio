@@ -223,6 +223,40 @@ void test_accept(void**) {
     assert_memory_equal(&addr1, &addr2, 4);
 }
 
+#ifndef _WIN32
+// Both ends of a TCP connection disable Nagle's algorithm, or a reply written
+// in pieces waits for a delayed ACK.
+template<typename TPoller>
+void test_tcp_nodelay(void**) {
+    int port = getport();
+    using TLoop = TLoop<TPoller>;
+    using TSocket = typename TPoller::TSocket;
+    TLoop loop;
+    TSocket socket(TAddress{"127.0.0.1", port}, loop.Poller());
+    TSocket accepted{};
+    socket.Bind();
+    socket.Listen();
+    TSocket client(TAddress{"127.0.0.1", port}, loop.Poller());
+
+    TFuture<void> h1 = [](TSocket* client) -> TFuture<void> {
+        co_await client->Connect();
+    }(&client);
+    TFuture<void> h2 = [](TSocket* socket, TSocket* accepted) -> TFuture<void> {
+        *accepted = std::move(co_await socket->Accept());
+    }(&socket, &accepted);
+    while (!(h1.done() && h2.done())) {
+        loop.Step();
+    }
+
+    for (int fd : {client.Fd(), accepted.Fd()}) {
+        int value = 0;
+        socklen_t len = sizeof(value);
+        assert_int_equal(getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &value, &len), 0);
+        assert_true(value != 0);
+    }
+}
+#endif
+
 template<typename TPoller>
 void test_write_after_connect(void**) {
     using TLoop = TLoop<TPoller>;
@@ -1325,6 +1359,9 @@ int main() {
         my_unit_poller(test_timeout),
         my_unit_poller(test_timeout2),
         my_unit_poller(test_accept),
+#ifndef _WIN32
+        my_unit_poller(test_tcp_nodelay),
+#endif
         my_unit_poller(test_write_after_connect),
         my_unit_poller(test_write_after_accept),
         my_unit_poller(test_connection_timeout),

@@ -255,6 +255,37 @@ void test_tcp_nodelay(void**) {
         assert_true(value != 0);
     }
 }
+
+// Listening, connected and accepted sockets are closed on exec, so they do not
+// leak into a program the process starts.
+template<typename TPoller>
+void test_socket_cloexec(void**) {
+    int port = getport();
+    using TLoop = TLoop<TPoller>;
+    using TSocket = typename TPoller::TSocket;
+    TLoop loop;
+    TSocket socket(TAddress{"127.0.0.1", port}, loop.Poller());
+    TSocket accepted{};
+    socket.Bind();
+    socket.Listen();
+    TSocket client(TAddress{"127.0.0.1", port}, loop.Poller());
+
+    TFuture<void> h1 = [](TSocket* client) -> TFuture<void> {
+        co_await client->Connect();
+    }(&client);
+    TFuture<void> h2 = [](TSocket* socket, TSocket* accepted) -> TFuture<void> {
+        *accepted = std::move(co_await socket->Accept());
+    }(&socket, &accepted);
+    while (!(h1.done() && h2.done())) {
+        loop.Step();
+    }
+
+    for (int fd : {socket.Fd(), client.Fd(), accepted.Fd()}) {
+        const int flags = fcntl(fd, F_GETFD, 0);
+        assert_true(flags >= 0);
+        assert_true(flags & FD_CLOEXEC);
+    }
+}
 #endif
 
 template<typename TPoller>
@@ -1361,6 +1392,7 @@ int main() {
         my_unit_poller(test_accept),
 #ifndef _WIN32
         my_unit_poller(test_tcp_nodelay),
+        my_unit_poller(test_socket_cloexec),
 #endif
         my_unit_poller(test_write_after_connect),
         my_unit_poller(test_write_after_accept),

@@ -160,6 +160,11 @@ TSocketOps::TSocketOps(int fd, TPollerBase& poller)
 { }
 
 int TSocketOps::Create(int domain, int type) {
+#ifdef SOCK_CLOEXEC
+    // Atomically, so a fork in another thread cannot inherit it; Setup still
+    // sets the flag where SOCK_CLOEXEC is unavailable and on accepted sockets.
+    type |= SOCK_CLOEXEC;
+#endif
     auto s = socket(domain, type, 0);
     if (s == static_cast<decltype(s)>(-1)) {
         throw std::system_error(errno, std::generic_category(), "socket");
@@ -202,6 +207,14 @@ int TSocketOps::Setup(int s) {
     }
     if (fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0) {
         throw std::system_error(errno, std::generic_category(), "fcntl");
+    }
+    // A socket must not leak into a program this process executes. Other
+    // descriptors, such as standard input, keep their inheritance.
+    if (isSocket) {
+        const auto descriptorFlags = fcntl(s, F_GETFD, 0);
+        if (descriptorFlags < 0 || fcntl(s, F_SETFD, descriptorFlags | FD_CLOEXEC) < 0) {
+            throw std::system_error(errno, std::generic_category(), "fcntl");
+        }
     }
 #endif
     return s;

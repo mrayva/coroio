@@ -145,24 +145,8 @@ void TEPoll::Poll() {
             ReadyEvents_.emplace_back(TEvent{fd, TEvent::WRITE, ev.Write});
             ev.Write = {};
         }
-        if (OutEvents_[i].events & EPOLLHUP) {
-            if (ev.Read) {
-                ReadyEvents_.emplace_back(TEvent{fd, TEvent::READ, ev.Read});
-            }
-            if (ev.Write) {
-                ReadyEvents_.emplace_back(TEvent{fd, TEvent::WRITE, ev.Write});
-            }
-        }
-        if (OutEvents_[i].events & EPOLLRDHUP) {
-            if (ev.Read) {
-                ReadyEvents_.emplace_back(TEvent{fd, TEvent::READ, ev.Read});
-            }
-            if (ev.Write) {
-                ReadyEvents_.emplace_back(TEvent{fd, TEvent::WRITE, ev.Write});
-            }
-            if (ev.RHup) {
-                ReadyEvents_.emplace_back(TEvent{fd, TEvent::RHUP, ev.RHup});
-            }
+        if (OutEvents_[i].events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR)) {
+            ReadyAll(fd, ev);
         }
     }
 

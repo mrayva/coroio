@@ -194,6 +194,21 @@ protected:
         MaxFd_ = 0;
     }
 
+    /// Makes every waiter in @p ev ready. For errors and hang-ups, often reported together:
+    /// an error that wakes nobody would be reported again on every call, and waking
+    /// once per flag would resume a waiter twice when several flags arrive together.
+    void ReadyAll(int fd, const THandlePair& ev) {
+        if (ev.Read) {
+            ReadyEvents_.emplace_back(TEvent{fd, TEvent::READ, ev.Read});
+        }
+        if (ev.Write) {
+            ReadyEvents_.emplace_back(TEvent{fd, TEvent::WRITE, ev.Write});
+        }
+        if (ev.RHup) {
+            ReadyEvents_.emplace_back(TEvent{fd, TEvent::RHUP, ev.RHup});
+        }
+    }
+
     void CloseQueued() {
         for (auto& change : Changes_) {
             if (change.Type & TEvent::CLOSE) {

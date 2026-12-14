@@ -1468,6 +1468,54 @@ void test_remote_disconnect(void**) {
 }
 
 #ifdef __linux__
+template<typename TPoller>
+void test_error_only_event_wakes_reader(void**) {
+    using TLoop = TLoop<TPoller>;
+    using TSocket = typename TPoller::TSocket;
+    // A port with no listener: bind a datagram socket, read its port, close it.
+    int probe = socket(AF_INET, SOCK_DGRAM, 0);
+    assert_true(probe >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert_int_equal(0, bind(probe, (sockaddr*)&addr, sizeof(addr)));
+    socklen_t len = sizeof(addr);
+    assert_int_equal(0, getsockname(probe, (sockaddr*)&addr, &len));
+    int port = ntohs(addr.sin_port);
+    close(probe);
+
+    TLoop loop;
+    TSocket socket(TAddress{"127.0.0.1", port}, loop.Poller(), SOCK_DGRAM);
+    TFuture<void> connect = [](TSocket* socket) -> TFuture<void> {
+        co_await socket->Connect();
+    }(&socket);
+    while (!connect.done()) {
+        loop.Step();
+    }
+
+    std::error_code err;
+    TFuture<void> reader = [](TSocket* socket, std::error_code* err) -> TFuture<void> {
+        char buf[16];
+        try {
+            co_await socket->ReadSome(buf, sizeof(buf), TClock::now() + std::chrono::seconds(2));
+        } catch (const std::system_error& ex) {
+            *err = ex.code();
+        }
+    }(&socket, &err);
+    assert_false(reader.done());
+
+    // The port-unreachable reply leaves an error on the socket and nothing to
+    // read, so the backend reports only an error for the waiting reader.
+    assert_int_equal(1, send(socket.Fd(), "x", 1, 0));
+
+    while (!reader.done()) {
+        loop.Step();
+    }
+    assert_int_equal(ECONNREFUSED, err.value());
+}
+#endif
+
+#ifdef __linux__
 void test_epoll_removal_after_descriptor_reuse_is_safe(void**) {
     TEPoll poller;
     int descriptors[2];
@@ -1580,6 +1628,7 @@ int main() {
         my_unit_test2(test_resolve_bad_name, TSelect, TPoll),
 #ifdef __linux__
         my_unit_test2(test_remote_disconnect, TPoll, TEPoll),
+        my_unit_test3(test_error_only_event_wakes_reader, TSelect, TPoll, TEPoll),
         cmocka_unit_test(test_epoll_removal_after_descriptor_reuse_is_safe),
         cmocka_unit_test(test_uring_create),
         cmocka_unit_test(test_uring_write),

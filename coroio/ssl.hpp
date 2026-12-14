@@ -7,6 +7,7 @@
 
 #include <exception>
 #include <stdexcept>
+#include <vector>
 #include <functional>
 #include <memory>
 
@@ -73,7 +74,7 @@ public:
     TSslSocket& operator=(TSslSocket&& other) {
         if (this != &other) {
             const auto hasPendingHandshake = [](const TSslSocket& socket) {
-                return (socket.Handshake && !socket.Handshake.done()) || !socket.Waiters.empty();
+                return (socket.Handshake && !socket.HandshakeFinished) || !socket.Waiters.empty();
             };
             if (hasPendingHandshake(*this) || hasPendingHandshake(other)) {
                 throw std::logic_error("Cannot move-assign a TLS socket with a pending handshake");
@@ -110,6 +111,10 @@ public:
 
     ~TSslSocket()
     {
+        // Pending waiters are abandoned, like the operations of a closed socket.
+        for (auto* waiter : Waiters) {
+            waiter->Registered = false;
+        }
         if (Ssl) { SSL_free(Ssl); }
         if (Handshake) { Handshake.destroy(); }
     }
@@ -327,43 +332,86 @@ private:
         try {
             co_await DoHandshake();
         } catch (...) {
+            // Nobody awaits this task: the waiters rethrow the error instead.
             HandshakeError = std::current_exception();
         }
-
         HandshakeFinished = true;
-        auto waiters = std::move(Waiters);
-        Waiters.clear();
-        for (auto waiter : waiters) {
-            if (waiter) waiter.resume();
-        }
-        co_return;
+
+        // A waiter may destroy the socket, and this frame with it. Resume them
+        // from a suspended frame, which ~TSslSocket may destroy safely, and
+        // stop once that happens (upstream c0a0459).
+        struct TResumeWaiters {
+            ~TResumeWaiters() {
+                if (Alive) {
+                    *Alive = false;
+                }
+            }
+
+            bool await_ready() {
+                return false;
+            }
+
+            void await_suspend(std::coroutine_handle<>) {
+                bool alive = true;
+                Alive = &alive;
+                while (alive && !Socket->Waiters.empty()) {
+                    auto* waiter = Socket->Waiters.front();
+                    Socket->Waiters.erase(Socket->Waiters.begin());
+                    waiter->Registered = false;
+                    waiter->Error = Socket->HandshakeError;
+                    waiter->Handle.resume();
+                }
+                if (alive) {
+                    Alive = nullptr;
+                }
+            }
+
+            void await_resume() { }
+
+            TSslSocket* Socket;
+            bool* Alive = nullptr;
+        };
+        co_await TResumeWaiters { this };
     }
 
-    auto WaitHandshake() {
+    // Registered in Waiters while suspended; a waiter destroyed first (its
+    // coroutine destroyed) unregisters itself, so it is never resumed.
+    struct TWaiter {
+        ~TWaiter() {
+            if (Registered) {
+                std::erase(Socket->Waiters, this);
+            }
+        }
+
+        bool await_ready() {
+            Error = Socket->HandshakeError;
+            return !Socket->Handshake || Socket->HandshakeFinished;
+        }
+
+        void await_suspend(std::coroutine_handle<> h) {
+            Handle = h;
+            Registered = true;
+            Socket->Waiters.push_back(this);
+        }
+
+        void await_resume() {
+            if (Error) {
+                std::rethrow_exception(Error);
+            }
+        }
+
+        TSslSocket* Socket;
+        std::coroutine_handle<> Handle = {};
+        std::exception_ptr Error = {};
+        bool Registered = false;
+    };
+
+    TWaiter WaitHandshake() {
         if (!SSL_is_init_finished(Ssl) && !Handshake) {
             StartHandshake();
         }
-        struct TAwaitable {
-            bool await_ready() {
-                return *finished || !handshake || handshake.done();
-            }
-
-            void await_suspend(std::coroutine_handle<> h) {
-                waiters->push_back(h);
-            }
-
-            void await_resume() {
-                if (*error) std::rethrow_exception(*error);
-            }
-
-            std::coroutine_handle<> handshake;
-            std::vector<std::coroutine_handle<>>* waiters;
-            bool* finished;
-            std::exception_ptr* error;
-        };
-
-        return TAwaitable { Handshake, &Waiters, &HandshakeFinished, &HandshakeError };
-    };
+        return TWaiter { this };
+    }
 
     void LogState() {
         if (!Ctx->LogFunc) return;
@@ -392,7 +440,7 @@ private:
     std::coroutine_handle<> Handshake;
     bool HandshakeFinished = false;
     std::exception_ptr HandshakeError;
-    std::vector<std::coroutine_handle<>> Waiters;
+    std::vector<TWaiter*> Waiters;
 };
 
 } // namespace NNet

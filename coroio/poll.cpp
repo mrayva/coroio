@@ -75,7 +75,7 @@ void TPoll::Poll()
 #ifdef __linux__
             if (ch.Type & TEvent::RHUP) {
                 pev.events |= POLLRDHUP;
-                ev.Write = ch.Handle;
+                ev.RHup = ch.Handle;
             }
 #endif
         } else if (idx != -1) {

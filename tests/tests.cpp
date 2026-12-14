@@ -1468,6 +1468,96 @@ void test_remote_disconnect(void**) {
 }
 
 #ifdef __linux__
+namespace {
+
+// Suspends until the poller resumes it as a waiter of the given kind on fd.
+struct TWaitFor {
+    TPollerBase* Poller;
+    int Fd;
+    int Type;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<> h) {
+        if (Type == TEvent::READ) Poller->AddRead(Fd, h);
+        else if (Type == TEvent::WRITE) Poller->AddWrite(Fd, h);
+        else Poller->AddRemoteHup(Fd, h);
+    }
+    void await_resume() { }
+};
+
+// A connected socket pair whose first socket cannot write more.
+std::array<int, 2> FullSocketPair() {
+    int fds[2];
+    assert_int_equal(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds));
+    char chunk[4096] = {};
+    while (write(fds[0], chunk, sizeof(chunk)) > 0) { }
+    assert_int_equal(EAGAIN, errno);
+    return {fds[0], fds[1]};
+}
+
+} // namespace
+
+template<typename TPoller>
+void test_waiters_of_one_descriptor_keep_each_other(void**) {
+    using TLoop = TLoop<TPoller>;
+    TLoop loop;
+    auto [fd, peer] = FullSocketPair();
+
+    auto wait = [](TPollerBase* poller, int fd, int type, bool* woke) -> TFuture<void> {
+        co_await TWaitFor{poller, fd, type};
+        *woke = true;
+    };
+    bool read = false, written = false;
+    // Both waiters are registered in the same Poll(), the reader first.
+    TFuture<void> reader = wait(&loop.Poller(), fd, TEvent::READ, &read);
+    TFuture<void> writer = wait(&loop.Poller(), fd, TEvent::WRITE, &written);
+    loop.Step();
+    assert_false(read || written);
+
+    // The descriptor becomes readable while the writer still waits.
+    assert_int_equal(1, write(peer, "x", 1));
+    for (int i = 0; i < 20 && !read; ++i) {
+        loop.Step();
+    }
+    assert_true(read);
+    assert_false(written);
+
+    char drain[4096];
+    while (::read(peer, drain, sizeof(drain)) > 0) { }
+    for (int i = 0; i < 20 && !written; ++i) {
+        loop.Step();
+    }
+    assert_true(written);
+    close(fd);
+    close(peer);
+}
+
+template<typename TPoller>
+void test_hangup_wakes_writer_and_hangup_waiter(void**) {
+    using TLoop = TLoop<TPoller>;
+    TLoop loop;
+    auto [fd, peer] = FullSocketPair();
+
+    auto wait = [](TPollerBase* poller, int fd, int type, bool* woke) -> TFuture<void> {
+        co_await TWaitFor{poller, fd, type};
+        *woke = true;
+    };
+    bool hangup = false, written = false;
+    TFuture<void> monitor = wait(&loop.Poller(), fd, TEvent::RHUP, &hangup);
+    TFuture<void> writer = wait(&loop.Poller(), fd, TEvent::WRITE, &written);
+    loop.Step();
+    assert_false(hangup || written);
+
+    close(peer);
+    for (int i = 0; i < 20 && !(hangup && written); ++i) {
+        loop.Step();
+    }
+    assert_true(hangup);
+    assert_true(written);
+    close(fd);
+}
+#endif
+
+#ifdef __linux__
 template<typename TPoller>
 void test_error_only_event_wakes_reader(void**) {
     using TLoop = TLoop<TPoller>;
@@ -1629,6 +1719,8 @@ int main() {
 #ifdef __linux__
         my_unit_test2(test_remote_disconnect, TPoll, TEPoll),
         my_unit_test3(test_error_only_event_wakes_reader, TSelect, TPoll, TEPoll),
+        my_unit_test3(test_waiters_of_one_descriptor_keep_each_other, TSelect, TPoll, TEPoll),
+        my_unit_test2(test_hangup_wakes_writer_and_hangup_waiter, TPoll, TEPoll),
         cmocka_unit_test(test_epoll_removal_after_descriptor_reuse_is_safe),
         cmocka_unit_test(test_uring_create),
         cmocka_unit_test(test_uring_write),

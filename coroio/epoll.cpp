@@ -60,19 +60,16 @@ void TEPoll::Poll() {
         bool change = false;
         bool newEv = false;
         if (ch.Handle) {
-            newEv = !!ev.Read && !!ev.Write && !!ev.RHup;
+            newEv = !ev.Read && !ev.Write && !ev.RHup;
             if (ch.Type & TEvent::READ) {
-                eev.events |= EPOLLIN;
                 change |= ev.Read != ch.Handle;
                 ev.Read = ch.Handle;
             }
             if (ch.Type & TEvent::WRITE) {
-                eev.events |= EPOLLOUT;
                 change |= ev.Write != ch.Handle;
                 ev.Write = ch.Handle;
             }
             if (ch.Type & TEvent::RHUP) {
-                eev.events |= EPOLLRDHUP;
                 change |= ev.RHup != ch.Handle;
                 ev.RHup = ch.Handle;
             }
@@ -85,20 +82,27 @@ void TEPoll::Poll() {
                 change |= !!ev.Write;
                 ev.Write = {};
             }
-            if (ev.Read) {
-                eev.events |= EPOLLIN;
+            if (ch.Type & TEvent::RHUP) {
+                change |= !!ev.RHup;
+                ev.RHup = {};
             }
-            if (ev.Write) {
-                eev.events |= EPOLLOUT;
-            }
-            if (ev.RHup) {
-                eev.events |= EPOLLRDHUP;
-            }
+        }
+        // EPOLL_CTL_MOD replaces the whole mask: keep the other waiters of the descriptor.
+        if (ev.Read) {
+            eev.events |= EPOLLIN;
+        }
+        if (ev.Write) {
+            eev.events |= EPOLLOUT;
+        }
+        if (ev.RHup) {
+            eev.events |= EPOLLRDHUP;
         }
 
         if (newEv) {
             if (epoll_ctl(Fd_, EPOLL_CTL_ADD, fd, &eev) < 0) {
-                throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+                if (errno != EEXIST || epoll_ctl(Fd_, EPOLL_CTL_MOD, fd, &eev) < 0) {
+                    throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+                }
             }
         } else if (!eev.events) {
             if (epoll_ctl(Fd_, EPOLL_CTL_DEL, fd, nullptr) < 0) {

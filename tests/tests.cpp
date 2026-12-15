@@ -12,6 +12,8 @@
 
 #ifdef __linux__
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -452,18 +454,68 @@ void test_read_write_same_socket(void**) {
     assert_string_equal(buf2, "Hello from server");
 }
 
+#ifdef __linux__
+// A listener on the loopback whose accept queue is full. Linux drops the SYNs
+// of further connections, so a connect to it neither succeeds nor fails before
+// its deadline, whatever the machine's network.
+struct TFullListener {
+    TFullListener() {
+        Listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        assert_true(Listener >= 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert_int_equal(0, bind(Listener, (sockaddr*)&addr, sizeof(addr)));
+        assert_int_equal(0, listen(Listener, 0));
+        socklen_t len = sizeof(addr);
+        assert_int_equal(0, getsockname(Listener, (sockaddr*)&addr, &len));
+        Port = ntohs(addr.sin_port);
+        // Connect until a connection is not established: the queue is full.
+        for (int i = 0; i < 16; ++i) {
+            int client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            assert_true(client >= 0);
+            Clients.push_back(client);
+            if (connect(client, (sockaddr*)&addr, sizeof(addr)) == 0) {
+                continue;
+            }
+            assert_int_equal(EINPROGRESS, errno);
+            pollfd pfd{client, POLLOUT, 0};
+            if (poll(&pfd, 1, 500) == 0) {
+                return;
+            }
+        }
+        fail_msg("the accept queue of a listener with backlog 0 did not fill");
+    }
+
+    ~TFullListener() {
+        for (int client : Clients) {
+            close(client);
+        }
+        close(Listener);
+    }
+
+    int Listener = -1;
+    int Port = 0;
+    std::vector<int> Clients;
+};
+#endif
+
 template<typename TPoller>
 void test_connection_timeout(void**) {
     using TLoop = TLoop<TPoller>;
     using TSocket = typename TPoller::TSocket;
-    int port = getport();
+#ifdef __linux__
+    TFullListener listener;
+    TAddress address{"127.0.0.1", listener.Port};
+#else
+    TAddress address{"10.0.0.1", getport()};
+#endif
     TLoop loop;
     bool timeout = false;
 
-    TFuture<void> h = [](TPoller& poller, bool& timeout, int port) -> TFuture<void>
+    TFuture<void> h = [](TPoller& poller, bool& timeout, TAddress address) -> TFuture<void>
     {
-        // TODO: use other addr
-        TSocket client(TAddress{"10.0.0.1", port}, poller);
+        TSocket client(std::move(address), poller);
         try {
             co_await client.Connect(TClock::now()+std::chrono::milliseconds(100));
         } catch (const std::system_error& ex) {
@@ -474,7 +526,7 @@ void test_connection_timeout(void**) {
             }
         }
         co_return;
-    }(loop.Poller(), timeout, port);
+    }(loop.Poller(), timeout, address);
 
     while (!h.done()) {
         loop.Step();
